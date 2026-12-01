@@ -864,6 +864,7 @@ public final class MainActivity extends Activity {
     }
 
     private String providerName(String id) {
+        if ("question_bank".equals(id)) return "本地题库";
         return Providers.label(store.models(),id);
     }
 

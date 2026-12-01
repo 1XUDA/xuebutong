@@ -12,7 +12,8 @@ public final class AnswerFormatter {
     }
     public static Parts parse(String value){
         Parts p=new Parts();String raw=value==null?"":value.trim();p.source="";p.analysis="";p.question="";
-        if(raw.startsWith("【参考题库】")){p.source="参考题库";raw=raw.substring("【参考题库】".length()).trim();}
+        if(raw.startsWith("【题库答案】")){p.source="题库答案";raw=raw.substring("【题库答案】".length()).trim();}
+        else if(raw.startsWith("【参考题库】")){p.source="参考题库";raw=raw.substring("【参考题库】".length()).trim();}
         else if(raw.startsWith("【AI 作答】")){p.source="AI 作答";raw=raw.substring("【AI 作答】".length()).trim();}
         String json=raw.replaceFirst("(?is)^```(?:json)?\\s*","").replaceFirst("\\s*```$","");
         try{org.json.JSONTokener tokener=new org.json.JSONTokener(json);Object parsed=tokener.nextValue();if(!(parsed instanceof JSONObject)||tokener.nextClean()!=0)throw new IllegalArgumentException();JSONObject o=(JSONObject)parsed;Object a=o.opt("answer"),b=o.opt("analysis");if(a instanceof String&&b instanceof String&&!((String)a).trim().isEmpty()){p.answer=((String)a).trim();p.analysis=((String)b).trim();Object q=o.opt("question");if(q instanceof String)p.question=((String)q).trim();p.structured=true;return p;}}catch(Exception ignored){}

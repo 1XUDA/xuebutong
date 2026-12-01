@@ -15,7 +15,7 @@ public final class BankStore extends SQLiteOpenHelper {
     public BankStore(Context c){super(c,"question-bank.db",null,1);}
     public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE questions (_id INTEGER PRIMARY KEY, type TEXT NOT NULL, stem TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, c TEXT NOT NULL, d TEXT NOT NULL, answer TEXT NOT NULL, explanation TEXT NOT NULL)");}
     public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){}
-    public static boolean enabled(Context c){return c.getSharedPreferences("question_bank",0).getBoolean("enabled",false);}
+    public static boolean enabled(Context c){return c.getSharedPreferences("question_bank",0).getBoolean("enabled",true);}
     public static void setEnabled(Context c,boolean value){c.getSharedPreferences("question_bank",0).edit().putBoolean("enabled",value).apply();}
     public static String norm(String s){return Normalizer.normalize(s==null?"":s,Normalizer.Form.NFKC).replaceAll("[\\s\\u200b\\ufeff]+", "").toLowerCase(Locale.ROOT);}
     public static String validate(String[] v){
@@ -40,33 +40,9 @@ public final class BankStore extends SQLiteOpenHelper {
     public ArrayList<JSONObject> list(String query){ArrayList<JSONObject> result=new ArrayList<>();try(Cursor c=getReadableDatabase().query("questions",null,query.isEmpty()?null:"stem LIKE ?",query.isEmpty()?null:new String[]{"%"+query+"%"},null,null,"_id DESC")){while(c.moveToNext()){JSONObject x=new JSONObject();for(int i=0;i<c.getColumnCount();i++)try{x.put(c.getColumnName(i),c.getString(i));}catch(Exception ignored){}result.add(x);}}return result;}
     public int importRows(List<String[]> rows){SQLiteDatabase db=getWritableDatabase();int count=0;db.beginTransaction();try{for(String[] row:rows){save(0,row);count++;}db.setTransactionSuccessful();}finally{db.endTransaction();}return count;}
     /** 仅接受含完整题干、全部选项且唯一的候选；冲突时放弃。 */
-    public String match(String question){
-        String source=norm(question);JSONObject found=null;
-        for(JSONObject q:list("")){
-            String stem=norm(q.optString("stem"));if(stem.length()<4)continue;
-            String type=q.optString("type");
-            if(type.endsWith("选题")){
-                // 对当前题目解析 A-D，必须与题库的选项集合完全相同。
-                java.util.regex.Matcher first=java.util.regex.Pattern.compile("(?m)(?:^|\\n)\\s*[A-DＡ-Ｄ][.．、:：)）]").matcher(question);
-                if(!first.find()||!norm(question.substring(0,first.start())).equals(stem))continue;
-                Map<String,String> current=parseOptions(question);Set<String> expected=new HashSet<>();
-                for(String key:new String[]{"a","b","c","d"}){String o=norm(q.optString(key));if(!o.isEmpty())expected.add(o);}
-                if(current.size()!=expected.size()||!new HashSet<>(current.values()).equals(expected))continue;
-            }else if(!source.equals(stem))continue;
-            if(found!=null)return null;found=q;
-        }
-        if(found==null)return null;
-        String answer=found.optString("answer");String type=found.optString("type");
-        if(type.endsWith("选题")){
-            Map<String,String> current=parseOptions(question);StringBuilder mapped=new StringBuilder();String letters=answer.toUpperCase(Locale.ROOT).replaceAll("[\\s、,，;；]","");
-            for(char ch:letters.toCharArray()){String target=norm(found.optString(new String[]{"a","b","c","d"}[ch-'A']));for(Map.Entry<String,String> e:current.entrySet())if(e.getValue().equals(target))mapped.append(e.getKey());}
-            if(mapped.length()!=letters.length())return null;answer=mapped.toString();
-        }
-        return "题库参考答案："+answer+(found.optString("explanation").isEmpty()?"":"\n题库解析："+found.optString("explanation"));
-    }
-    private static Map<String,String> parseOptions(String text){
-        LinkedHashMap<String,String> out=new LinkedHashMap<>();
-        java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?m)(?:^|\\n)\\s*([A-DＡ-Ｄ])[.．、:：)）]\\s*([^\\r\\n]+)").matcher(text);
-        while(m.find()){String key=Normalizer.normalize(m.group(1),Normalizer.Form.NFKC);if(out.containsKey(key))return Collections.emptyMap();out.put(key,norm(m.group(2)));}return out;
+    public QuestionMatcher.Match match(String question){
+        ArrayList<QuestionMatcher.Entry> entries=new ArrayList<>();
+        for(JSONObject q:list(""))entries.add(new QuestionMatcher.Entry(q.optString("type"),q.optString("stem"),new String[]{q.optString("a"),q.optString("b"),q.optString("c"),q.optString("d")},q.optString("answer"),q.optString("explanation")));
+        return QuestionMatcher.find(entries,question);
     }
 }
