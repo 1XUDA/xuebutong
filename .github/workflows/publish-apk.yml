@@ -1,0 +1,43 @@
+name: Publish verified Android APK
+
+on:
+  push:
+    tags: ['v7.0']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == '1XUDA/xuebutong'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify the signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cd "releases/$version"
+          apk="xuebutong-$version.apk"
+          curl --proto '=https' --fail --silent --show-error --connect-timeout 25 \
+            --max-time 180 --retry 2 --output "$apk" \
+            "https://xudaco.online/xuebutong-site/downloads/$apk"
+          sha256sum --check --strict SHA256SUMS
+          unzip -tq "$apk"
+      - name: Publish the tagged version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cd "releases/$version"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "学不通 $version" --notes-file notes.md --latest \
+            "xuebutong-$version.apk" SHA256SUMS
