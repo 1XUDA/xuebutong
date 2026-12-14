@@ -1,45 +1,402 @@
 package com.xuebutong.app.bank;
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.net.Uri;
+import android.app.*;
+import android.content.*;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.view.View;
+import android.view.*;
 import android.widget.*;
-import org.json.JSONObject;
 import java.io.*;
 import java.util.*;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.*;
 
 public final class BankActivity extends Activity {
-    private static final int EXPORT=101, IMPORT=102, RED=0xffbc292c;
-    private final ExecutorService executor=Executors.newSingleThreadExecutor();
-    private BankStore bank;private LinearLayout list;private EditText search;private TextView count;
-    private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
-    private TextView text(String s,int size){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(0xff232326);return t;}
-    private Button button(String label,Runnable action){Button b=new Button(this);b.setText(label);b.setTextColor(RED);b.setAllCaps(false);b.setOnClickListener(v->action.run());return b;}
-    @Override public void onCreate(Bundle b){super.onCreate(b);bank=new BankStore(this);getWindow().setStatusBarColor(0xfff8f8f8);getWindow().setNavigationBarColor(0xfff8f8f8);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);showScreen();}
-    @Override public void onDestroy(){executor.shutdown();bank.close();super.onDestroy();}
-    private void showScreen(){
-        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(16),dp(10),dp(16),0);root.setBackgroundColor(0xfff8f8f8);
-        TextView title=text("‹    题库",22);title.setTypeface(null,Typeface.BOLD);title.setPadding(0,dp(8),0,dp(10));title.setOnClickListener(v->finish());root.addView(title);
-        Switch enabled=new Switch(this);enabled.setText("优先使用题库");enabled.setTextSize(16);enabled.setChecked(BankStore.enabled(this));enabled.setOnCheckedChangeListener((x,on)->BankStore.setEnabled(this,on));root.addView(enabled);
-        TextView hint=text("三个模式均可使用。识题后优先查找本地题库；可靠命中直接显示题库答案，否则由 AI 作答。关闭开关可跳过题库。",13);hint.setTextColor(0xff777777);hint.setPadding(0,dp(6),0,dp(8));root.addView(hint);
-        LinearLayout actions=new LinearLayout(this);actions.addView(button("查看模板",this::showTemplate),new LinearLayout.LayoutParams(0,dp(48),1));actions.addView(button("导出模板",this::exportTemplate),new LinearLayout.LayoutParams(0,dp(48),1));actions.addView(button("导入题库",this::importWorkbook),new LinearLayout.LayoutParams(0,dp(48),1));root.addView(actions);
-        LinearLayout searchRow=new LinearLayout(this);search=new EditText(this);search.setSingleLine(true);search.setHint("搜索题目");search.setTextSize(14);searchRow.addView(search,new LinearLayout.LayoutParams(0,dp(48),1));searchRow.addView(button("搜索",this::refresh),new LinearLayout.LayoutParams(dp(70),dp(48)));root.addView(searchRow);
-        LinearLayout bar=new LinearLayout(this);count=text("",14);bar.addView(count,new LinearLayout.LayoutParams(0,dp(48),1));bar.addView(button("＋ 添加题目",()->edit(null)),new LinearLayout.LayoutParams(dp(120),dp(48)));root.addView(bar);
-        ScrollView scroller=new ScrollView(this);list=new LinearLayout(this);list.setOrientation(1);scroller.addView(list);root.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);refresh();
+  private final ExecutorService io = Executors.newSingleThreadExecutor();
+  private final int pageSize = 40;
+  private BankStore db;
+  private EditText search;
+  private LinearLayout list;
+  private TextView status, prev, next;
+  private ScrollView scroll;
+  private int offset, seq;
+  private int ink = 0xff22242e,
+      muted = 0xff656977,
+      red = 0xffb82637,
+      surface = 0xffffffff,
+      bg = 0xfff6f6f8;
+
+  private int dp(int x) {
+    return Math.round(getResources().getDisplayMetrics().density * x);
+  }
+
+  private GradientDrawable fill(int color) {
+    GradientDrawable g = new GradientDrawable();
+    g.setColor(color);
+    g.setCornerRadius(dp(14));
+    return g;
+  }
+
+  private LinearLayout box(boolean vertical) {
+    LinearLayout b = new LinearLayout(this);
+    b.setOrientation(vertical ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+    b.setGravity(Gravity.CENTER_VERTICAL);
+    return b;
+  }
+
+  private TextView text(String s, int color, int size) {
+    TextView t = new TextView(this);
+    t.setText(s);
+    t.setTextColor(color);
+    t.setTextSize(size);
+    t.setGravity(Gravity.CENTER_VERTICAL);
+    return t;
+  }
+
+  private TextView button(String label, Runnable callback) {
+    TextView t = text(label, red, 14);
+    t.setGravity(Gravity.CENTER);
+    t.setMinHeight(dp(46));
+    t.setOnClickListener(v -> callback.run());
+    return t;
+  }
+
+  private void cell(LinearLayout b, View v) {
+    b.addView(v, new LinearLayout.LayoutParams(0, -2, 1));
+  }
+
+  @Override
+  public void onCreate(Bundle state) {
+    if ((getResources().getConfiguration().uiMode & 48) == 32)
+      setTheme(android.R.style.Theme_Material_NoActionBar);
+    super.onCreate(state);
+    db = new BankStore(this);
+    boolean dark = (getResources().getConfiguration().uiMode & 48) == 32;
+    if (dark) {
+      ink = 0xffeff0f5;
+      muted = 0xffb4b5c1;
+      bg = 0xff15161a;
+      surface = 0xff222328;
+      red = 0xffff8590;
     }
-    private void refresh(){ArrayList<JSONObject> rows=bank.list(search.getText().toString().trim());count.setText("题目："+rows.size()+" 条");list.removeAllViews();if(rows.isEmpty()){TextView empty=text("还没有题目，可导入模板或手动添加。",14);empty.setPadding(0,dp(24),0,0);list.addView(empty);return;}for(JSONObject row:rows){TextView item=text(row.optString("type")+"  ·  "+row.optString("stem")+"\n答案："+row.optString("answer"),15);item.setPadding(dp(12),dp(14),dp(12),dp(14));item.setBackgroundColor(Color.WHITE);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,0,0,dp(8));list.addView(item,p);item.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(row.optString("stem")).setItems(new String[]{"查看与编辑","删除"},(d,which)->{if(which==0)edit(row);else new AlertDialog.Builder(this).setMessage("确定删除这道题？").setNegativeButton("取消",null).setPositiveButton("删除",(x,y)->{bank.delete(row.optLong("_id"));refresh();}).show();}).show());}}
-    private void edit(JSONObject row){String[] keys={"type","stem","a","b","c","d","answer","explanation"},labels={"题型：单选题、多选题、判断题、简答题","题目","选项 A","选项 B","选项 C","选项 D","正确答案","解析"};LinearLayout body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(20),0,dp(20),0);EditText[] fields=new EditText[8];for(int i=0;i<8;i++){fields[i]=new EditText(this);fields[i].setTextSize(14);fields[i].setHint(labels[i]);fields[i].setText(row==null?"":row.optString(keys[i]));body.addView(fields[i]);}ScrollView scroller=new ScrollView(this);scroller.addView(body);AlertDialog dialog=new AlertDialog.Builder(this).setTitle(row==null?"添加题目":"编辑题目").setView(scroller).setNegativeButton("取消",null).setPositiveButton("保存",null).create();dialog.setOnShowListener(x->dialog.getButton(-1).setOnClickListener(v->{String[] values=new String[8];for(int i=0;i<8;i++)values[i]=fields[i].getText().toString().trim();String error=BankStore.validate(values);if(!error.isEmpty()){Toast.makeText(this,error,Toast.LENGTH_LONG).show();return;}bank.save(row==null?0:row.optLong("_id"),values);dialog.dismiss();refresh();}));dialog.show();}
-    private void showTemplate(){new AlertDialog.Builder(this).setTitle("题库模板与示例").setMessage("表头：题型 | 题目 | 选项A | 选项B | 选项C | 选项D | 正确答案 | 解析\n\n单选题示例：地球围绕什么运行？\nA 月球；B 太阳；C 火星；D 木星\n正确答案：B\n\n多选题示例：哪些是哺乳动物？\nA 鲸鱼；B 青蛙；C 蝙蝠；D 鳄鱼\n正确答案：AC\n\n判断题填写正确或错误，简答题填写答案文字。选择题至少填写 A、B，选项内容不能重复。\n\n模板包含“题库”和“填写示例”两张表，只有“题库”表会导入。请保留表头，勿使用公式。").setPositiveButton("知道了",null).show();}
-    private void exportTemplate(){Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").putExtra(Intent.EXTRA_TITLE,"学不通-题库模板.xlsx");startActivityForResult(i,EXPORT);}
-    private void importWorkbook(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");startActivityForResult(i,IMPORT);}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();if(request==EXPORT){executor.execute(()->{try(InputStream in=getAssets().open("bank/template.xlsx");OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("无法写入文件");byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);runOnUiThread(()->Toast.makeText(this,"模板已导出",Toast.LENGTH_SHORT).show());}catch(Exception e){error(e);}});}else if(request==IMPORT){executor.execute(()->{try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取文件");List<String[]> parsed=BankWorkbook.read(in);List<String[]> rows=new ArrayList<>();ArrayList<String> errors=new ArrayList<>();Set<String> seen=new HashSet<>();for(JSONObject item:bank.list(""))seen.add(BankStore.norm(item.optString("type"))+"|"+BankStore.norm(item.optString("stem")));for(int i=0;i<parsed.size();i++){String[] row=parsed.get(i);boolean empty=true;for(String cell:row)if(!cell.trim().isEmpty()){empty=false;break;}if(empty)continue;rows.add(row);String issue=BankStore.validate(row);String key=BankStore.norm(row[0])+"|"+BankStore.norm(row[1]);if(!seen.add(key))issue="题目重复或与现有题目冲突";if(!issue.isEmpty())errors.add("第 "+(i+2)+" 行："+issue);}runOnUiThread(()->preview(rows,errors));}catch(Exception e){error(e);}});}}
-    private void preview(List<String[]> rows,List<String> errors){StringBuilder message=new StringBuilder("待导入 "+rows.size()+" 道题。\n");if(!errors.isEmpty()){message.append("发现 ").append(errors.size()).append(" 处问题，请修改表格后重新导入：\n");for(int i=0;i<Math.min(20,errors.size());i++)message.append(errors.get(i)).append('\n');if(errors.size()>20)message.append("其余问题请修正后再次检查。\n");}AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("导入预览").setMessage(message.toString()).setNegativeButton("返回",null);if(errors.isEmpty()&&!rows.isEmpty())b.setPositiveButton("确认导入",(d,w)->{try{int n=bank.importRows(rows);refresh();Toast.makeText(this,"已导入 "+n+" 道题",Toast.LENGTH_LONG).show();}catch(Exception e){error(e);}});b.show();}
-    private void error(Exception e){String msg=e.getMessage()==null?"请检查文件后重试":e.getMessage();runOnUiThread(()->new AlertDialog.Builder(this).setTitle("操作失败").setMessage(msg).setPositiveButton("知道了",null).show());}
+    getWindow().setStatusBarColor(bg);
+    getWindow().setNavigationBarColor(bg);
+    getWindow()
+        .getDecorView()
+        .setSystemUiVisibility(
+            dark
+                ? 0
+                : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | (android.os.Build.VERSION.SDK_INT >= 26
+                        ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                        : 0));
+    LinearLayout root = box(true);
+    root.setPadding(dp(18), dp(8), dp(18), dp(6));
+    root.setBackgroundColor(bg);
+    LinearLayout top = box(false);
+    TextView title = text("‹  本地题库", ink, 23);
+    title.setTypeface(null, android.graphics.Typeface.BOLD);
+    title.setOnClickListener(v -> finish());
+    title.setMinHeight(dp(52));
+    cell(top, title);
+    Switch enabled = new Switch(this);
+    enabled.setText("优先查库  ");
+    enabled.setTextColor(muted);
+    enabled.setTextSize(13);
+    enabled.setChecked(BankStore.enabled(this));
+    enabled.setOnCheckedChangeListener((v, on) -> BankStore.setEnabled(this, on));
+    top.addView(enabled);
+    root.addView(top);
+    LinearLayout row = box(false);
+    row.setBackground(fill(surface));
+    cell(row, button("导入", () -> file(102)));
+    cell(row, button("导出", () -> file(103)));
+    cell(row, button("模板", this::template));
+    TextView add = button("＋ 新建", () -> edit(null));
+    add.setBackground(fill(0xffbf2637));
+    add.setTextColor(-1);
+    cell(row, add);
+    root.addView(row);
+    LinearLayout tools = box(false);
+    tools.setPadding(0, dp(12), 0, dp(8));
+    search = new EditText(this);
+    search.setTextColor(ink);
+    search.setHintTextColor(muted);
+    search.setHint("输入题目关键词");
+    search.setTextSize(15);
+    search.setSingleLine();
+    search.setBackground(fill(surface));
+    search.setPadding(dp(14), dp(12), dp(14), dp(12));
+    search.setImeOptions(3);
+    search.setOnEditorActionListener(
+        (v, id, e) -> {
+          first();
+          return true;
+        });
+    cell(tools, search);
+    tools.addView(button("搜索", this::first), dp(56), -2);
+    root.addView(tools);
+    scroll = new ScrollView(this);
+    list = box(true);
+    scroll.addView(list);
+    root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    LinearLayout foot = box(false);
+    prev =
+        button(
+            "上一页",
+            () -> {
+              offset = Math.max(0, offset - pageSize);
+              refresh();
+            });
+    next =
+        button(
+            "下一页",
+            () -> {
+              offset += pageSize;
+              refresh();
+            });
+    status = text("", muted, 13);
+    status.setGravity(Gravity.CENTER);
+    foot.addView(prev, dp(64), -2);
+    cell(foot, status);
+    foot.addView(next, dp(64), -2);
+    root.addView(foot);
+    setContentView(root);
+    refresh();
+  }
+
+  interface Job {
+    void run() throws Exception;
+  }
+
+  private void task(Job action) {
+    io.execute(
+        () -> {
+          try {
+            action.run();
+          } catch (Exception ex) {
+            ui(() -> alert("操作未完成", ex.getMessage() == null ? "请检查文件和剩余空间" : ex.getMessage()));
+          }
+        });
+  }
+
+  private void ui(Runnable r) {
+    runOnUiThread(
+        () -> {
+          if (!isFinishing() && !isDestroyed()) r.run();
+        });
+  }
+
+  private void alert(String title, String msg) {
+    new AlertDialog.Builder(this)
+        .setTitle(title)
+        .setMessage(msg)
+        .setPositiveButton("知道了", null)
+        .show();
+  }
+
+  @Override
+  public void onDestroy() {
+    io.execute(db::close);
+    io.shutdown();
+    super.onDestroy();
+  }
+
+  private void first() {
+    offset = 0;
+    refresh();
+  }
+
+  private void refresh() {
+    String q = search.getText().toString().trim();
+    int start = offset, id = ++seq;
+    prev.setEnabled(false);
+    next.setEnabled(false);
+    status.setText("正在读取…");
+    task(
+        () -> {
+          int count = db.count(q);
+          List<BankStore.Row> rows = db.list(q, start, pageSize);
+          ui(
+              () -> {
+                if (id != seq) return;
+                if (rows.isEmpty() && start > 0) {
+                  first();
+                  return;
+                }
+                list.removeAllViews();
+                scroll.scrollTo(0, 0);
+                status.setText(
+                    count == 0
+                        ? "0 道题"
+                        : (start + 1) + "–" + (start + rows.size()) + "   /   " + count + " 道");
+                prev.setEnabled(start > 0);
+                next.setEnabled(start + rows.size() < count);
+                for (View v : new View[] {prev, next}) v.setAlpha(v.isEnabled() ? 1f : .35f);
+                if (rows.isEmpty()) {
+                  TextView empty =
+                      text(
+                          q.isEmpty()
+                              ? "题库还是空的\n\n导入 Excel 表格，或新建第一道题。\n点击「模板」查看填写示例。"
+                              : "没有匹配的题目，试试更短的关键词。",
+                          muted,
+                          15);
+                  empty.setGravity(Gravity.CENTER);
+                  empty.setPadding(0, dp(72), 0, 0);
+                  list.addView(empty);
+                }
+                for (BankStore.Row r : rows) {
+                  LinearLayout card = box(true);
+                  card.setBackground(fill(surface));
+                  card.setPadding(dp(16), dp(13), dp(16), dp(14));
+                  TextView stem = text(r.data[1], ink, 16);
+                  stem.setMaxLines(3);
+                  TextView meta = text(r.data[0] + "    ·    " + r.data[10], red, 13);
+                  meta.setMaxLines(2);
+                  meta.setPadding(0, dp(6), 0, 0);
+                  card.addView(stem);
+                  card.addView(meta);
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                  p.bottomMargin = dp(9);
+                  list.addView(card, p);
+                  card.setOnClickListener(v -> edit(r));
+                }
+              });
+        });
+  }
+
+  private void edit(BankStore.Row r) {
+    LinearLayout form = box(true);
+    form.setPadding(dp(20), dp(6), dp(20), dp(10));
+    EditText[] fields = new EditText[12];
+    for (int i = 0; i < 12; i++) {
+      EditText e = new EditText(this);
+      e.setTextSize(15);
+      e.setHint(i == 0 ? "单选题 / 多选题 / 判断题 / 简答题 / 填空题" : BankStore.HEADER[i]);
+      if (r != null) e.setText(r.data[i]);
+      else if (i == 0) e.setText("单选题");
+      fields[i] = e;
+      form.addView(e);
+    }
+    ScrollView sc = new ScrollView(this);
+    sc.addView(form);
+    AlertDialog d =
+        new AlertDialog.Builder(this)
+            .setTitle(r == null ? "新建题目" : "查看与编辑")
+            .setView(sc)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null)
+            .setNeutralButton(
+                r == null ? null : "删除",
+                (a, b) ->
+                    new AlertDialog.Builder(this)
+                        .setMessage("删除这道题？")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton(
+                            "删除",
+                            (x, y) ->
+                                task(
+                                    () -> {
+                                      db.delete(r.id);
+                                      ui(this::refresh);
+                                    }))
+                        .show())
+            .show();
+    d.getButton(-1)
+        .setOnClickListener(
+            v -> {
+              String[] data = new String[12];
+              for (int i = 0; i < 12; i++) data[i] = fields[i].getText().toString().trim();
+              String e = BankStore.validate(data);
+              if (!e.isEmpty()) {
+                alert("请检查填写内容", e);
+                return;
+              }
+              task(
+                  () -> {
+                    db.save(r == null ? 0 : r.id, data);
+                    ui(
+                        () -> {
+                          d.dismiss();
+                          refresh();
+                        });
+                  });
+            });
+  }
+
+  private void template() {
+    new AlertDialog.Builder(this)
+        .setTitle("Excel 题库模板")
+        .setMessage(
+            "工作表名为「题库」，支持旧版 8 列及新版 12 列。\\n\\n单选题示例\\n题目  地球围绕什么运行？\\n选项 A  月球    选项 B  太阳\\n正确答案  B\\n\\n选择题按 A–H 连续填写，多选答案如 AC。判断、填空、简答题直接填答案。仅使用纯文本，不支持公式。单次最多 1 万题。"
+                .replace("\\n", "\n"))
+        .setNegativeButton("关闭", null)
+        .setPositiveButton("导出空模板", (d, w) -> file(101))
+        .show();
+  }
+
+  private void file(int id) {
+    Intent i =
+        new Intent(id == 102 ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    if (id != 102) i.putExtra(Intent.EXTRA_TITLE, id == 101 ? "学不通-题库模板.xlsx" : "学不通-全部题库.xlsx");
+    try {
+      startActivityForResult(i, id);
+    } catch (ActivityNotFoundException ex) {
+      alert("无法打开文件", "请安装系统文件管理器");
+    }
+  }
+
+  @Override
+  protected void onActivityResult(int id, int result, Intent data) {
+    super.onActivityResult(id, result, data);
+    if (result != RESULT_OK || data == null || data.getData() == null) return;
+    android.net.Uri uri = data.getData();
+    if (id == 102) {
+      status.setText("正在校验表格…");
+      task(
+          () -> {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+              BankStore.Plan p = db.preview(BankWorkbook.read(in));
+              ui(
+                  () -> {
+                    refresh();
+                    AlertDialog.Builder d =
+                        new AlertDialog.Builder(this)
+                            .setTitle("导入预览")
+                            .setMessage(
+                                "新增 "
+                                    + p.add.size()
+                                    + " 道，跳过重复 "
+                                    + p.skipped
+                                    + " 道，问题 "
+                                    + p.errors
+                                    + " 处。"
+                                    + p.notes
+                                    + (p.errors > 0 ? "\n请修正后重新导入，题库尚未更改。" : ""))
+                            .setNegativeButton("关闭", null);
+                    if (p.errors == 0 && !p.add.isEmpty())
+                      d.setPositiveButton(
+                          "确认导入",
+                          (a, b) -> {
+                            status.setText("正在写入…");
+                            task(
+                                () -> {
+                                  db.insertAll(p.add);
+                                  ui(this::first);
+                                });
+                          });
+                    d.show();
+                  });
+            }
+          });
+    } else
+      task(
+          () -> {
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+              BankWorkbook.write(out, id == 101 ? null : db);
+            }
+            ui(() -> Toast.makeText(this, "导出完成", Toast.LENGTH_SHORT).show());
+          });
+  }
 }

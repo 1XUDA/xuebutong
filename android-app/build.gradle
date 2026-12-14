@@ -7,14 +7,22 @@ android {
     defaultConfig {
         applicationId "com.xuebutong.app"
         minSdk 24
-        targetSdk 31
-        versionCode 69
-        versionName "6.1.8"
+        targetSdk 34
+        versionCode 77
+        versionName "7.0"
     }
 
-    // 本项目为直接分发版，保留现有 targetSdk 以兼容 6.0 识题流程。
-    lint { disable "ExpiredTargetSdkVersion" }
     buildFeatures { buildConfig true }
+    buildTypes {
+        debug { applicationIdSuffix ".dev7" }
+        preview {
+            initWith release
+            applicationIdSuffix ".preview7"
+            signingConfig signingConfigs.debug
+            debuggable false
+            resValue "string", "app_name", "学不通 7 测试"
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11

@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">学不通</string>
-    <string name="accessibility_description">读取当前题目文字，用于生成学习辅助答案。</string>
+    <string name="accessibility_label">学不通 · 学习通读题</string>
+    <string name="accessibility_description">仅在点击悬浮球后读取当前页面的可见非密码文字，用于搜题和题面复核。联网搜题先将当前应用的全部可见非密码文字发送给所选模型整理。</string>
+    <string name="catalog_count">已获取 %1$d 个模型</string>
+    <string name="catalog_with_images">已获取 %1$d 个模型 · %2$d 个支持识图</string>
+    <string name="selected_capability">当前选择 · %1$s</string>
+    <string name="invalid_catalog_config">请检查 HTTPS 地址和 API Key</string>
+    <string name="catalog_filter">找到 %1$d 个模型</string>
+    <string name="no_matches">没有匹配的模型，可返回手动输入 ID</string>
 </resources>

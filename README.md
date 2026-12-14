@@ -1,55 +1,46 @@
-# 学不通
+# 学不通 7.0
 
-**软件完全免费，禁止商用，仅供非商业用途。** 项目公开源码；适用范围和教育、公益机构等例外以 [PolyForm Noncommercial License 1.0.0](LICENSE) 原文为准。第三方组件及素材遵循各自的授权条款。
+学不通是一款 Android 学习辅助工具。打开练习题，轻点悬浮球，就能用本地题库或自己配置的模型查找答案。支持 Android 7.0 及以上版本。
 
-学不通是一款 Android 学习辅助工具，支持无障碍读取页面文字、整屏本地文字识别及截图搜题。可配置自己的 AI 供应商和模型。
+[下载正式版 APK](https://xudaco.online/xuebutong-site/downloads/xuebutong-7.0.apk) · [官网](https://xudaco.online/xuebutong-site/) · [配置模型](https://xudaco.online/xuebutong-site/guide/deepseek.html) · [搜题教程](https://xudaco.online/xuebutong-site/#tutorial) · [GitHub Releases](https://github.com/1XUDA/xuebutong/releases)
 
-- [项目介绍页](https://1xuda.github.io/xuebutong/)
-- [前往介绍页下载 6.1.8](https://1xuda.github.io/xuebutong/#download)
-- 遇到 bug 请联系作者企鹅：**2899145437**，或通过本仓库 Issues 反馈。
+| 首页 | 模型与 API | 本地题库 | 答案显示 |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/assets/screen-home.png" width="200" alt="学不通 7.0 首页"> | <img src="docs/assets/screen-model.png" width="200" alt="获取文字与截图模型列表"> | <img src="docs/assets/screen-bank.png" width="200" alt="管理本地示例题库"> | <img src="docs/assets/screen-answer-settings.png" width="200" alt="调整答案显示内容"> |
 
-## 界面预览
+以上为 7.0 正式版在 Android 模拟器上的截图，题目和配置为演示数据。
 
-首页与题库截图来自 6.1.6，模型和更新页面截图来自 6.1.5；题库中的题目为示例。
+## 模型配置好后怎么搜题
 
-| 首页 | 模型与 API | 软件更新 |
-| :---: | :---: | :---: |
-| <img src="docs/assets/screen-home-616.png" alt="学不通首页" width="240"> | <img src="docs/assets/screen-model.png" alt="模型供应商配置" width="240"> | <img src="docs/assets/screen-update.png" alt="软件更新" width="240"> |
+1. 在「模型与 API」点「保存并启用」。回到首页，确认显示已启用的模型数量。点「搜题策略」选「单模型」，有多个配置时点「选择主模型」。
+2. 普通文字题选「学习通搜题」，图片或公式题选「截图搜题」。点击「启动搜题」，查看本次数据使用说明，按系统提示授权。返回应用后，若按钮仍为「启动搜题」，再点一次。
+3. 打开题目，确保题干和所有选项完整可见。轻点悬浮球，保持页面不动。截图搜题默认需拖动框选题目，松手提交，轻触取消。
+4. 选择题默认只显示字母，例如 AC。点悬浮球收起答案，换题后再点一次。结束时回到首页点「停止搜题」。
 
-答案显示设置（6.1.7）：
+### 两种搜题方式
 
-<img src="docs/assets/screen-answer-settings.png" alt="答案显示自定义设置" width="240">
+- **学习通搜题**需要悬浮窗和「学不通 · 学习通读题」无障碍服务。联网时，点悬浮球会把当前应用全部可见的非密码文字发给所选模型整理，可能包含题目以外的信息。若开启「优先查库」，再检索本地题库，未命中才请求模型作答。即使题库命中，整理题面也可能产生费用。
+- **截图搜题**需要悬浮窗和系统屏幕共享授权。使用 AI 识图前，在「模型与 API」选择截图模型，可点「验证识图」发送测试图。截图模型留空时不会向该供应商发送截图。开启题库时先用设备端文字识别查库，未命中且已配置可用截图模型时才发送图片。在「搜题策略 → 截图与隐私」关闭框选会使用整屏。
+- **仅本地题库**可在「搜题策略」中选择，两种方式均不发送题面。进入「本地题库 → 模板」导出 Excel 模板，填写后通过「导入」核对预览并确认。支持 A 至 H 八个选项，并兼容旧版八列表格。
 
-题库界面：
+### 显示与隐私
 
-<img src="docs/assets/screen-bank.png" alt="本地题库界面与示例题目" width="240">
+「悬浮外观 → 答案显示设置」默认透明、只显示答案，复制默认关闭。可勾选题目、解析、来源、模型名称或操作栏，也可点「恢复旧版显示」后保存。勾选解析后，新请求才会尝试获取解析。拖动文字可调整位置，长答案能上下滚动。
 
-## 使用须知
+请勿在包含个人敏感信息的页面发起请求。第三方模型由你选择，调用可能收费。「并行对比」会向多个已启用的文字模型请求答案。搜题记录保存在本机，可在「隐私与历史」管理。请遵守课程规定并核对答案。
 
-### 答案显示设置
+## 安装与构建
 
-在“应用设置 → 答案显示设置”或答案大窗的设置按钮中，可调整窗口大小、颜色、内容、模板、显示时长与复制方式。格式支持 `{题目}`、`{答案}`、`{解析}`、`{模型名称}` 和 `{答案来源}`。模型未按格式返回时会完整显示原文，此时不能可靠地拆分答案与解析。截图模式中的题目可能来自视觉模型提取，应自行核对。
+本次正式版 versionName 为 7.0，versionCode 为 77，包名为 `com.xuebutong.app`。可覆盖同签名的旧正式版。独立测试版使用不同包名，题库可通过 Excel 导出后导入正式版。应用更新通过[官网版本清单](https://xudaco.online/xuebutong-site/releases/latest.json)检查。
 
-### 本地题库
+使用 JDK 17、Android SDK Platform 34 和 Build Tools 34.0.0。设置 ANDROID_HOME 后，在项目根目录执行以下命令。
 
-在首页“题库”中可查看或导出内置 XLSX 模板，按“题库”工作表填写后导入；“填写示例”工作表不会导入。导入会先检查必填字段和重复题目。可在题库页面增删改查，并用“优先使用题库”开关控制三个模式是否查找题库（新安装默认开启，之前手动关闭的设置会保留）。识题后若题库有唯一可靠结果，直接显示题库答案；未命中、题目不完整或结果有歧义时由 AI 作答。选择题必须题干和选项完整匹配，并按选项内容换算答案。文字模式仍先用 AI 提取题目；截图模式开启题库后先本机 OCR 并请求 AI 整理题目，未匹配则仍使用原截图请求视觉模型。模型可能产生错误，题库答案也需要用户核对。
-
-软件本身免费。AI 模型请求需要联网，第三方模型服务商可能收取费用，费用及模型权限以供应商为准。屏幕文字模式在本机识字；截图搜题会向所选视觉模型供应商发送整屏截图。API Key 和历史记录保存在本机应用数据中，请勿在 Issues、截图或提交内容中公开密钥。悬浮窗、无障碍和屏幕共享权限按所选功能在设备上授权。
-
-应用内更新目前仍使用 `https://xudaco.online/xuebutong-site/releases/latest.json`，由原项目网站提供；GitHub Pages 是独立的介绍和下载入口。下载的新 APK 安装需用户确认，并要求与已安装版本签名匹配。
-
-## 构建
-
-需要 JDK 17、Android SDK Platform 34 和 Android Build Tools。首次构建需要网络下载 Gradle、Android Gradle Plugin 和 ONNX Runtime。
-
-```powershell
-.\gradlew.bat :android-app:assembleDebug
+```sh
+bash gradlew :android-app:testDebugUnitTest :android-app:lintRelease :android-app:assembleRelease
 ```
 
-Debug 包位于 `android-app/build/outputs/apk/debug/`。项目不包含发布签名密钥；自行构建、使用不同签名的 APK 无法直接覆盖安装原签名版本。当前直接分发版本最低 Android 7.0（API 24），targetSdk 31。
+Windows 使用 `.\gradlew.bat` 替代 `bash gradlew`。release 默认生成未签名安装包，正式签名材料不在仓库内。preview 使用独立包名和测试签名，debug 包含合成数据测试入口，仅供隔离设备验证。
 
-## 页面与许可证
+## 许可与反馈
 
-`docs/` 是 GitHub Pages 的静态介绍页面，使用 `main` 分支的 `/docs` 目录发布。项目代码按 [PolyForm Noncommercial 1.0.0](LICENSE) 提供源码，禁止商业用途；该许可证不属于 OSI 定义的开源许可证。
-
-项目所含第三方组件、OCR 模型及供应商图标不因项目许可证而改变各自授权，见 [第三方说明](THIRD_PARTY.md) 和 `third-party-licenses/`。原启动页素材由项目维护者确认有公开及再发布授权。
+软件免费，仅供非商业用途。源码适用 [PolyForm Noncommercial 1.0.0](LICENSE)，第三方组件见 [THIRD_PARTY.md](THIRD_PARTY.md)。问题可提交至 [Issues](https://github.com/1XUDA/xuebutong/issues)，也可通过 QQ 2899145437 反馈。反馈前请遮挡密钥及个人信息。
