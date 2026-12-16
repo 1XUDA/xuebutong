@@ -1,0 +1,7 @@
+dist/*
+!dist/xuebutong-pc-1.0.user.js
+tests/*.xlsx
+tests/*.png
+tests/blank.html
+tests/mock.html
+__pycache__/

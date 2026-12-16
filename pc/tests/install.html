@@ -1,0 +1,30 @@
+<div class="install"><small>1.0 测试版　/　离线练习</small> <button id="guide" type="button">安装到脚本猫 ↗</button></div>
+<dialog id="help">
+<div class="line"><span>学不通 PC　/　脚本猫安装指南</span><button id="back" aria-label="关闭安装指南">×</button></div>
+<h2>在各个网站上使用快捷键</h2>
+<ol><li>确认已启用<a href="https://docs.scriptcat.org/docs/use/use/" target="_blank" rel="noopener noreferrer">脚本猫 ScriptCat</a>，在扩展详情中开启「允许用户脚本」，将网站访问权限设为「所有网站」。</li>
+<li>复制下方代码，在脚本猫管理页编辑原有的「学不通 PC」。首次安装请新建「普通脚本」。在编辑器内按 Ctrl + A、Ctrl + V，再按 Ctrl + S 保存。</li>
+<li>刷新要使用的网页，按 Alt + S 导入 Excel 题库或配置模型。鼠标指向一道题，或选中题干和选项，按 Alt + Q 搜题。</li></ol>
+<p>离线练习与脚本猫的数据分开保存。安装后可用随附的示例题库试用。</p>
+<button type="button" id="copyScript">复制安装代码</button>
+<div id="copyResult" role="status"></div>
+<textarea hidden aria-label="请全选并复制安装代码" id="manual" readonly></textarea>
+</dialog>
+<style>
+.install{display:flex;gap:17px;align-items:center}#help{padding:28px;width:min(540px,92vw);border-radius:20px;border:1px solid #ead3d2;color:#281d25;box-shadow:0 22px 80px #0002}
+#help::backdrop{background:#25171d66}#help li{margin:12px 0;font-size:15px}#help ol{padding-left:24px}#help a{color:#b41d36}#help p,#copyResult{font-size:13px}
+#copyResult{margin-top:9px}#copyScript{background:#bc2135;color:white;margin-top:18px}#manual{width:100%;height:80px}
+@media(max-width:660px){.install small{display:none}}
+</style>
+<script>
+(()=>{
+ const el=s=>document.getElementById(s);
+ el('guide').onclick=()=>el('help').showModal();
+ el('back').onclick=()=>el('help').close();
+ el('copyScript').onclick=async()=>{
+  const value=new TextDecoder().decode(Uint8Array.from(atob('ENCODED_USERSCRIPT'),c=>c.charCodeAt(0)));
+  try{await navigator.clipboard.writeText(value);el('copyResult').textContent='已复制。请在脚本猫的学不通编辑器中全选、粘贴并保存。';}
+  catch{const area=el('manual');area.hidden=false;area.value=value;area.select();el('copyResult').textContent='浏览器限制了自动复制，按 Ctrl + C 复制已选中的代码。';}
+ };
+})();
+</script>

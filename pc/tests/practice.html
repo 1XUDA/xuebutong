@@ -1,0 +1,64 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="ENCODED_APP_ICON">
+<title>学不通 PC · 快捷键练习</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#2b2227;background:#fbf7f3;font:16px/1.6 "Microsoft YaHei UI",system-ui,sans-serif}
+header{background:#fffdfb;border-bottom:1px solid #eee4df}
+header>div,main{width:min(960px,92%);margin:auto}
+header>div,.line,footer,.logo,.choice,aside p{display:flex;align-items:center;justify-content:space-between}
+header>div{height:75px}header small{color:#83757a}.logo{font-size:21px;gap:10px;font-weight:800}
+main{padding:48px 0}h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,3.5vw,38px);letter-spacing:-.05em}h2{font-size:23px}
+p{font-size:15px;color:#786d70}main>p{margin:8px 0 28px}
+main>section{display:grid;grid-template-columns:1fr 300px;gap:24px;align-items:start}
+article,aside{background:white;border:1px solid #eee4df;border-radius:21px;padding:28px 32px;box-shadow:0 8px 30px #63442307}
+aside{background:linear-gradient(139deg,#fff4e7,#ffece3);padding:25px 23px}
+h3{margin-bottom:12px}aside p{color:#533d42;font-size:14px;padding:12px 0;border-bottom:1px solid #67332317}
+aside small{display:block;line-height:1.8;margin-top:19px;color:#735859}
+kbd{padding:4px 10px;border-radius:8px;background:#fffdf8;border:1px solid #f0c8bf;box-shadow:0 2px #efccbd;color:#a6252d;font:bold 14px/1.35 system-ui}
+button{background:white;font:inherit;font-size:14px;font-weight:600;border:1px solid #ecd9d8;color:#aa2531;border-radius:10px;padding:10px 16px;cursor:pointer}
+button:hover{background:#fff4f1}.line{font-size:14px;color:#a82230;font-weight:bold;margin-bottom:20px}
+footer{margin-top:24px;gap:14px}footer b{font-size:13px;color:#85797a;font-weight:500}
+footer button:last-child{background:#bd2437;color:#fff}
+ul{padding:0;margin:20px 0 0}.choice{border:1px solid #eae4e1;border-radius:12px;padding:11px 15px;margin-top:10px;gap:15px;justify-content:start;cursor:pointer}
+.choice b{font:600 14px/1.8 system-ui;width:26px;text-align:center;color:#776971;background:#f7f3f2;border-radius:7px}
+.choice:hover,.choice.chosen{border-color:#e7a1a0;background:#fff7f4}
+.choice.chosen b{background:#c32537;color:#fff}.choice:focus-visible{outline:2px solid #ca3641}
+@media(max-width:760px){main>section{grid-template-columns:1fr}article{padding:22px}main{padding-top:30px}header small{font-size:11px}aside{padding:16px 23px}}
+</style></head><body>
+<header><div><span class="logo"><img src="ENCODED_APP_ICON" width="44" height="44" alt="" style="border-radius:10px">学不通 PC</span><small>1.0 测试版　/　离线练习</small></div></header>
+<main><h1>打开一道题，按下 <span data-demo-key="0">Alt + Q</span></h1><p>已内置 5 道练习题。先试着作答，再用快捷键查看参考答案。</p>
+<section><article><div class="line"><span id="kind"></span><button id="shuffle">换个顺序</button></div>
+<div class="questionLi" id="card"><h2 class="mark_name"></h2><ul class="mark_letter"></ul></div>
+<footer><button id="prev">上一题</button><b id="count"></b><button id="next">下一题 →</button></footer></article>
+<aside><h3>快捷键速查</h3><p>搜索当前题目 <kbd data-demo-key="0">Alt + Q</kbd></p><p>收起或显示答案 <kbd data-demo-key="2">Alt + E</kbd></p><p>打开设置 <kbd data-demo-key="3">Alt + S</kbd></p><p>取消并清除结果 <kbd>Esc</kbd></p>
+<small>试试「换个顺序」，再按 <span data-demo-key="0">Alt + Q</span>。答案会按新顺序重新匹配。<br>想只按一个键？在「设置 → 快捷键」中选择「改用单键」并保存。<br><br>这里仅供体验，刷新后恢复初始配置。请勿输入真实 Key。</small></aside></section></main>
+<script>
+const questions=[
+ ['多选题','以下哪些是行星？','地球','太阳','火星','月球'],
+ ['单选题','1 千瓦时等于多少焦耳？','3600 J','360000 J','3600000 J','36000000 J'],
+ ['简答题','水的化学式是什么？'],['判断题','声音可以在真空中传播。'],
+ ['多选题','以下哪些数字是质数？','1','2','3','4','5','6','7','8']
+];
+let n=0;
+function render(){
+ const [t,q,...ops]=questions[n];
+ document.querySelector('#kind').textContent=t;
+ document.querySelector('#count').textContent=(n+1)+' / '+questions.length;
+ document.querySelector('#shuffle').disabled=!ops.length;
+ document.querySelector('#shuffle').style.visibility=ops.length?'visible':'hidden';
+ document.querySelector('.mark_name').textContent=q;
+ const list=document.querySelector('.mark_letter');list.replaceChildren();
+ ops.forEach((o,i)=>{
+   const item=document.createElement('li'),b=document.createElement('b');
+   item.className='choice';b.textContent='ABCDEFGH'[i];item.append(b,document.createTextNode(' '+o));item.tabIndex=0;
+   item.onclick=()=>{if(t==='单选题')list.querySelectorAll('li').forEach(e=>e.classList.remove('chosen'));item.classList.toggle('chosen');};
+   item.onkeydown=e=>{if(e.key==='Enter')item.click();};list.append(item);
+ });
+}
+document.querySelector('#shuffle').onclick=()=>{questions[n].push(questions[n].splice(2,1)[0]);render();};
+document.querySelector('#next').onclick=()=>{n=(n+1)%questions.length;render();};
+document.querySelector('#prev').onclick=()=>{n=(n+questions.length-1)%questions.length;render();};
+render();
+</script>
+<!--SCRIPT-->
+</body></html>
