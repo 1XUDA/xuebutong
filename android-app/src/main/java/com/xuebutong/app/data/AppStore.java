@@ -181,6 +181,10 @@ public final class AppStore {
         .apply();
   }
 
+  public void restoreBubbleOpacity() {
+    prefs.edit().putInt("floatAlpha", 100).apply();
+  }
+
   public void saveBubblePosition(int x, int y) {
     prefs.edit().putInt("floatPosX", x).putInt("floatPosY", y).apply();
   }

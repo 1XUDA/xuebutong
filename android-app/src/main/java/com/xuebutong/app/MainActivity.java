@@ -108,6 +108,7 @@ public final class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
+    if (windowGuide != null) windowGuide.dismiss();
     executor.shutdownNow();
     super.onDestroy();
   }
@@ -148,25 +149,32 @@ public final class MainActivity extends Activity {
     styleMode(shotOption, screenshot());
     JSONArray configs = store.models();
     JSONObject vision = Providers.vision(configs);
-    boolean local = localOnly() || screenshot() && vision == null;
-    String target = vision == null ? "" : vision.optString("name");
+    boolean shot = screenshot();
+    boolean local = shot ? (localOnly() || vision == null) : localOnly();
     boolean area = store.boolSetting("select_area", true);
-    captureHint.setText(
-        screenshot()
-            ? (area ? "轻触悬浮球后拖动框选题目。" : "将使用整张屏幕截图。")
-                + (local ? "仅在本机识字查库。" : "查库未命中时发送至 " + target + "。")
-            : (local ? "通过无障碍读取当前页面文字，仅查询本地题库。" : ""));
+    if (shot) {
+      captureHint.setText(
+          (area ? "轻触悬浮球后拖动框选题目。" : "将使用整张屏幕截图。")
+              + (local ? "仅在本机识字查库。" : "查库未命中时发送至 " + vision.optString("name") + "。"));
+    } else {
+      captureHint.setText(
+          "轻触悬浮球后识别整屏文字，"
+              + (local ? "仅在本机识字查库。" : "交给模型整理成当前题目后作答。"));
+    }
     String strategy =
         local
             ? "仅本地题库"
-            : screenshot()
+            : shot
                 ? "视觉模型"
                 : route().equals("parallel")
                     ? "多模型对比"
                     : route().equals("fallback") ? "主备切换" : "单模型";
-    if (!com.xuebutong.app.bank.BankStore.enabled(this) && !local)
-      captureHint.setText(
-          screenshot() ? (area ? "框选题目后发送图片至 " : "整屏截图会发送至 ") + target + "。" : "已关闭题库。");
+    if (!com.xuebutong.app.bank.BankStore.enabled(this) && !local) {
+      if (shot)
+        captureHint.setText(
+            (area ? "框选题目后发送图片至 " : "整屏截图会发送至 ") + vision.optString("name") + "。");
+      else captureHint.setText("整屏文字会发送至所选模型整理成题目并作答。");
+    }
     captureHint.setVisibility(captureHint.length() == 0 ? View.GONE : View.VISIBLE);
     statusText.setText(strategy + "  ·  点此调整");
     modelBadge.setText(
@@ -306,6 +314,22 @@ public final class MainActivity extends Activity {
     LinearLayout panel = vertical();
     panel.setBackground(roundRect(SURFACE, 19, LINE, 1));
     root.addView(panel, matchWrap());
+    shortcut(
+            panel,
+            R.drawable.ui_text,
+            "应用内搜题",
+            RED,
+            () -> startActivity(new Intent(this, StudyActivity.class)))
+        .setText("输入文字 / 选图");
+    panel.addView(divider(), margins(dividerParams(), dp(62), 0, dp(16), 0));
+    windowBadge =
+        shortcut(
+            panel,
+            R.drawable.ui_scan,
+            "悬浮窗设置",
+            dark ? 0xffffb889 : 0xffa75018,
+            this::showWindowGuide);
+    panel.addView(divider(), margins(dividerParams(), dp(62), 0, dp(16), 0));
     bankBadge =
         shortcut(
             panel,
@@ -328,6 +352,45 @@ public final class MainActivity extends Activity {
     TextView hint = centered("本地题库可离线使用  ·  模型服务可能收费", 12, MUTED);
     root.addView(hint, margins(matchWrap(), 0, dp(19), 0, 0));
     return scroll;
+  }
+
+  private TextView windowBadge;
+  private WindowGuide windowGuide;
+
+  GuideState guideState() {
+    return new GuideState(
+        Settings.canDrawOverlays(this),
+        QuestionAccessibilityService.isEnabled(this),
+        QuestionAccessibilityService.isConnected(),
+        store.boolSetting("overlay_repair", true),
+        OverlayService.isRunning(),
+        screenshot(),
+        Build.VERSION.SDK_INT >= 26);
+  }
+
+  // 增强模式连上无障碍后使用无障碍悬浮窗，不再依赖普通悬浮窗权限。
+  private boolean enhancedOverlayReady() {
+    return Build.VERSION.SDK_INT >= 26
+        && store.boolSetting("overlay_repair", true)
+        && QuestionAccessibilityService.isConnected();
+  }
+
+  private void refreshWindowGuide() {
+    if (windowBadge != null) windowBadge.setText(guideState().badge());
+    if (windowGuide != null && windowGuide.isShowing()) windowGuide.refresh();
+  }
+
+  private void showWindowGuide() {
+    if (windowGuide != null && windowGuide.isShowing()) return;
+    windowGuide =
+        new WindowGuide(
+            this, this::toggleSearchService, this::openAccessibilitySettings, this::showAppearance);
+    windowGuide.setOnDismissListener(
+        d -> {
+          windowGuide = null;
+          refreshWindowGuide();
+        });
+    windowGuide.show();
   }
 
   private void showHomeMenu() {
@@ -366,6 +429,9 @@ public final class MainActivity extends Activity {
                           + BuildConfig.VERSION_NAME
                           + " · Android "
                           + Build.VERSION.RELEASE
+                          + "\n\n"
+                          + OverlayService.diagnostics(this)
+                          + "\n"
                           + "\n最近一次搜题  "
                           + store.stringSetting("diagnostics", "暂无")
                           + "\n策略  "
@@ -415,6 +481,7 @@ public final class MainActivity extends Activity {
 
   void resetConsent() {
     store.setFlag("ok_learning_full_page", false);
+    store.setFlag("ok_learning_ocr", false);
     store.setFlag("ok_shot", false);
     if (OverlayService.isRunning()) stopService(new Intent(this, OverlayService.class));
   }
@@ -731,14 +798,14 @@ public final class MainActivity extends Activity {
       startButton.postDelayed(this::refreshStartButton, 200);
       return;
     }
-    String consent = screenshot() ? "ok_shot" : "ok_learning_full_page";
+    String consent = screenshot() ? "ok_shot" : "ok_learning_ocr";
     if (!store.boolSetting(consent, false)) {
       String what =
           screenshot()
               ? (store.boolSetting("select_area", true)
                   ? "点击悬浮球后请拖动框选，只有选区用于识别。"
                   : "您已选择整屏，通知和私人信息也可能出现在截图中。")
-              : "无障碍服务仅在点击悬浮球后读取当前页面的可见非密码文字，并在显示答案前复核。页面可能包含个人信息。";
+              : "点击悬浮球后会截取当前屏幕并识别整屏文字，包括通知和页面上的其他内容。识别出的文字会交给所选模型整理成当前题目后作答。";
       StringBuilder destinations = new StringBuilder();
       JSONArray enabled = store.models();
       if (screenshot()) {
@@ -761,14 +828,14 @@ public final class MainActivity extends Activity {
       }
       String network =
           localOnly() || destinations.length() == 0
-              ? "仅在本机查题，不发送题面。"
+              ? (screenshot() ? "仅在本机查题，不发送题面。" : "仅在本机识字查库，不发送屏幕文字。")
               : (screenshot()
                       ? "截图可能发送至所选模型。"
-                      : "每次联网搜题都会先把当前应用全部可见的非密码文字发给 AI 整理，包括与题目无关的内容。即使题库命中，也有一次识题请求。")
+                      : "每次联网搜题都会把整屏识别出的文字发给 AI 整理题目并作答，包括与题目无关的内容。")
                   + "服务商可能收费。\n已配置的接收方\n"
                   + destinations;
       new AlertDialog.Builder(this)
-          .setTitle(screenshot() ? "屏幕共享与图片使用" : "页面读取与文字使用")
+          .setTitle(screenshot() ? "屏幕共享与图片使用" : "整屏识字与文字使用")
           .setMessage(what + "\n\n" + network + "\n\n可随时停止搜题，或在搜题策略中切换到仅本地。")
           .setNegativeButton("暂不开启", null)
           .setPositiveButton(
@@ -780,13 +847,18 @@ public final class MainActivity extends Activity {
           .show();
       return;
     }
-    if (!screenshot() && !QuestionAccessibilityService.isEnabled(this)) {
+    if (!screenshot() && !QuestionAccessibilityService.isConnected()) {
+      if (QuestionAccessibilityService.isEnabled(this)) {
+        toast("无障碍已开启但尚未连接，请在悬浮窗设置中检查状态");
+        showWindowGuide();
+        return;
+      }
       toast("请开启「" + getString(R.string.accessibility_label) + "」");
       openAccessibilitySettings();
       return;
     }
-    if (!Settings.canDrawOverlays(this)) {
-      toast("请先授予悬浮窗权限");
+    if (!Settings.canDrawOverlays(this) && !enhancedOverlayReady()) {
+      toast("请先授予悬浮窗权限或开启无障碍增强模式");
       startActivity(
           new Intent(
               Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
@@ -808,7 +880,9 @@ public final class MainActivity extends Activity {
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
     if (request != 7102 || !screenshot()) return;
-    if (result == RESULT_OK && data != null && Settings.canDrawOverlays(this)) launchOverlay(data);
+    if (result == RESULT_OK
+        && data != null
+        && (Settings.canDrawOverlays(this) || enhancedOverlayReady())) launchOverlay(data);
     else captureHint.setText("已取消屏幕共享，可重新启动截图搜题。");
   }
 
@@ -828,7 +902,11 @@ public final class MainActivity extends Activity {
     try {
       startActivity(details);
     } catch (Exception ignored) {
-      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+      try {
+        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+      } catch (RuntimeException unsupported) {
+        toast("请在系统设置中搜索无障碍，选择学不通 · 学习通读题");
+      }
     }
   }
 
@@ -848,6 +926,7 @@ public final class MainActivity extends Activity {
   }
 
   private void refreshStartButton() {
+    refreshWindowGuide();
     boolean on = OverlayService.isRunning();
     statusTitle.setText(on ? "搜题已开启" : screenshot() ? "截图找答案" : "读题找答案");
     startLabel.setText(on ? "停止搜题" : "启动搜题");

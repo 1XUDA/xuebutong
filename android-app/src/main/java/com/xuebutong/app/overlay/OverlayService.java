@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
@@ -54,12 +55,394 @@ public final class OverlayService extends Service {
   private static final int NOTIFICATION_ID = 5101;
   private static final String CHANNEL_ID = "xuebutong_overlay";
   private static volatile boolean running;
+  private static java.lang.ref.WeakReference<OverlayService> live =
+      new java.lang.ref.WeakReference<>(null);
+  private final WindowState recovery = new WindowState();
+  private WindowState ballPosition = new WindowState(), answerPosition = new WindowState();
+  private View.OnAttachStateChangeListener ballListener;
+  private String lastWindowEvent = "暂无异常";
+  private String lastHostEvent = "尚未选择";
+  private boolean stopping;
+  private final Runnable repair = this::repairBall;
+  private boolean queued, dragging, temporarilyHidden;
+  private OverlayHost host, legacyHost;
+  private boolean accessibilityHostDenied;
+  private static final long WATCH_MS = 1500;
+  private final Runnable watch = this::watchWindows;
+  private final Runnable reflow =
+      () -> {
+        queued = false;
+        checkVisibleBounds();
+      };
+
+  // 无障碍悬浮窗的窗口操作统一经过宿主；普通模式仍是应用悬浮窗。
+  private OverlayHost chooseHost() {
+    if (!accessibilityHostDenied
+        && Build.VERSION.SDK_INT >= 26
+        && store.boolSetting("overlay_repair", true)) {
+      OverlayHost accessibility = QuestionAccessibilityService.overlayHost();
+      if (accessibility != null && accessibility.windowManager() != null) return accessibility;
+    }
+    if (legacyHost == null) legacyHost = OverlayHost.legacy(this);
+    return legacyHost;
+  }
+
+  private Context ui() {
+    return host != null && host.context() != null ? host.context() : this;
+  }
+
+  private void syncHost() {
+    if (stopping || store == null) return;
+    OverlayHost next = chooseHost();
+    if (host == next) {
+      updateWatch();
+      return;
+    }
+    if (host == null) {
+      host = next;
+      windowManager = host.windowManager();
+      lastHostEvent = "使用" + host.label();
+      updateWatch();
+      return;
+    }
+    if (bubbleParams != null && bubble != null) {
+      store.saveBubblePosition(bubbleParams.x, ballPosition.preferred(bubbleParams.y));
+    }
+    if (picker != null) cancelSearch();
+    persistCurrentAnswerPosition();
+    removeView(answerView);
+    removeView(bubble);
+    bubble = null;
+    host = next;
+    windowManager = host.windowManager();
+    lastHostEvent = "已切换到" + host.label() + " · " + host.typeName();
+    lastWindowEvent = "窗口宿主已切换";
+    showBubble();
+    if (visibleAnswers != null && !answerHiddenForSettings) showAnswers(visibleQuestion, visibleAnswers);
+    updateWatch();
+  }
+
+  private void updateWatch() {
+    main.removeCallbacks(watch);
+    if (!stopping
+        && running
+        && store != null
+        && host != null
+        && host.isAccessibility()
+        && store.boolSetting("overlay_repair", true)) {
+      main.postDelayed(watch, WATCH_MS);
+    }
+  }
+
+  // 无障碍悬浮窗的定时自检：被系统/OEM 隐藏或脱落时按限次重建，不读取任何页面内容。
+  private void watchWindows() {
+    if (stopping
+        || store == null
+        || host == null
+        || !host.isAccessibility()
+        || !store.boolSetting("overlay_repair", true)) return;
+    boolean hiddenByUs = answerHiddenForSettings || picker != null || dragging;
+    if (!hiddenByUs && bubble != null && bubble.getVisibility() == View.VISIBLE) {
+      boolean ok =
+          bubble.isAttachedToWindow()
+              && bubble.getWindowVisibility() == View.VISIBLE
+              && bubble.isShown();
+      if (!ok) {
+        if (recovery.canRepair(running, true, false, false, android.os.SystemClock.elapsedRealtime())) {
+          lastWindowEvent = "无障碍悬浮窗不可见，正在重建";
+          rebuildWindows();
+        } else {
+          lastWindowEvent = "无障碍悬浮窗暂不可见，稍后重试";
+        }
+      }
+    }
+    main.postDelayed(watch, WATCH_MS);
+  }
+
+  private void rebuildWindows() {
+    if (stopping) return;
+    if (picker != null) cancelSearch();
+    persistCurrentAnswerPosition();
+    removeView(answerView);
+    if (bubbleParams != null && bubble != null) {
+      store.saveBubblePosition(bubbleParams.x, ballPosition.preferred(bubbleParams.y));
+    }
+    removeView(bubble);
+    bubble = null;
+    showBubble();
+    if (visibleAnswers != null && !answerHiddenForSettings) showAnswers(visibleQuestion, visibleAnswers);
+  }
+
+  private boolean addWindow(View view, WindowManager.LayoutParams params) {
+    if (windowManager == null) return false;
+    try {
+      windowManager.addView(view, params);
+      return true;
+    } catch (RuntimeException problem) {
+      lastWindowEvent = "窗口添加失败";
+      return false;
+    }
+  }
+
+  // 无障碍服务连接/断开后由它调用；重新允许尝试无障碍宿主。
+  public static void onAccessibilityChanged() {
+    OverlayService service = live.get();
+    if (service == null) return;
+    service.accessibilityHostDenied = false;
+    service.main.post(service::syncHost);
+  }
+
+  public static OverlayHost currentHost() {
+    OverlayService service = live.get();
+    return service == null ? null : service.host;
+  }
+
+  private void queueCheck() {
+    // 连续切换甚至持续触发窗口事件时也要完成一次检查，不能一直推迟。
+    if (!queued
+        && !stopping
+        && running
+        && store != null
+        && store.boolSetting("overlay_repair", true)) {
+      queued = true;
+      main.postDelayed(reflow, 240);
+    }
+  }
+
+  // 使用已启用的无障碍服务发来的页面切换通知，合并短时间的多次布局变化。
+  public static void onWindowChanged() {
+    OverlayService service = live.get();
+    if (service != null) service.queueCheck();
+  }
+
+  private void checkVisibleBounds() {
+    if (bubble == null
+        || !WindowState.canCheck(
+            running && !stopping,
+            store.boolSetting("overlay_repair", true),
+            picker != null || answerHiddenForSettings || dragging,
+            bubble.isAttachedToWindow(),
+            bubble.getWindowVisibility() == View.VISIBLE && bubble.isShown())) return;
+    adjustVisible(bubble, bubbleParams, ballPosition);
+    adjustVisible(answerView, answerParams, answerPosition);
+  }
+
+  private void adjustVisible(View view, WindowManager.LayoutParams p, WindowState pos) {
+    if (view == null
+        || p == null
+        || !view.isAttachedToWindow()
+        || !view.isShown()
+        || view.getWindowVisibility() != View.VISIBLE) return;
+    int x = p.x, y = p.y;
+    clampPosition(view, p);
+    if (x != p.x || y != p.y) {
+      updateLayout(view, p);
+      if (view == bubble) lastWindowEvent = "已校正悬浮球位置";
+    }
+    if (store.boolSetting("overlay_ime", true)) {
+      view.requestApplyInsets();
+      fitKeyboard(view, p, pos);
+    }
+  }
+
+  // 只在用户于应用内明确点按时调用，不启动服务，不修改其他应用或系统权限。
+  public static String locate(android.content.Context context) {
+    OverlayService service = live.get();
+    boolean accessibilityHost =
+        service != null && service.host != null && service.host.isAccessibility();
+    if (!accessibilityHost && !android.provider.Settings.canDrawOverlays(context))
+      return "请先允许悬浮窗权限";
+    if (service == null || service.stopping || !running) return "请先启动悬浮窗搜题";
+    if (service.answerHiddenForSettings || service.picker != null || service.searching)
+      return "请先结束当前操作";
+    if (service.bubble == null || !service.bubble.isAttachedToWindow()) return "窗口尚未挂载，请稍后重试";
+    if (service.bubble.getWindowVisibility() != View.VISIBLE || !service.bubble.isShown())
+      return "当前窗口不可见，请返回普通页面后重试";
+    service.ballPosition.resetInsets();
+    WindowManager.LayoutParams params = service.bubbleParams;
+    params.x = service.dp(24);
+    params.y = service.getResources().getDisplayMetrics().heightPixels / 3;
+    service.clampPosition(service.bubble, params);
+    if (!service.updateLayout(service.bubble, params)) return "未能移动悬浮球，请重新启动搜题";
+    service.store.saveBubblePosition(params.x, params.y);
+    if (service.store.intSetting("floatAlpha", 100) < 30) {
+      service.store.restoreBubbleOpacity();
+      service.paintDot();
+    }
+    service.lastWindowEvent = "已找回悬浮球";
+    service.queueCheck();
+    return "悬浮球已移至屏幕左侧";
+  }
+
+  private final class BubbleFrame extends FrameLayout {
+    BubbleFrame(Context context) {
+      super(context);
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+      super.onWindowVisibilityChanged(visibility);
+      if (this != bubble || stopping || answerHiddenForSettings || picker != null) return;
+      if (visibility != VISIBLE) {
+        temporarilyHidden = true;
+        lastWindowEvent = "窗口暂时不可见";
+        dragging = false;
+      } else {
+        if (temporarilyHidden) lastWindowEvent = "窗口恢复可见";
+        temporarilyHidden = false;
+        queueCheck();
+      }
+    }
+  }
+
+  public static String diagnostics(android.content.Context context) {
+    OverlayService service = live.get();
+    boolean allowed = android.provider.Settings.canDrawOverlays(context);
+    String summary =
+        "悬浮窗权限  "
+            + (allowed ? "已允许" : "未允许")
+            + "\n无障碍服务  "
+            + (QuestionAccessibilityService.isConnected()
+                ? "已连接"
+                : QuestionAccessibilityService.isEnabled(context) ? "已开启，未连接" : "未开启");
+    if (!running || service == null || service.stopping) {
+      String notice = new AppStore(context).stringSetting("host_notice", "");
+      return summary
+          + "\n搜题服务  未启动\n悬浮球  未挂载"
+          + (notice.isEmpty() ? "" : "\n恢复记录  " + notice);
+    }
+    String mode =
+        service.host == null
+            ? "未选择"
+            : service.host.label() + " · " + service.host.typeName();
+    View ball = service.bubble;
+    String state =
+        ball == null || !ball.isAttachedToWindow()
+            ? "未挂载"
+            : service.answerHiddenForSettings || service.picker != null
+                ? "应用暂时隐藏"
+                : ball.getWindowVisibility() != View.VISIBLE || !ball.isShown()
+                    ? "已挂载，当前不可见"
+                    : "已挂载";
+    return summary
+        + "\n搜题服务  运行中\n悬浮模式  "
+        + mode
+        + "\n悬浮球  "
+        + state
+        + "\n窗口记录  "
+        + service.lastWindowEvent
+        + "\n宿主记录  "
+        + service.lastHostEvent
+        + "\n已挂载只表示窗口已注册。增强模式使用无障碍悬浮窗，普通隐藏悬浮窗的页面不会隐藏它；系统安全页面仍可能隐藏。";
+  }
+
+  // 只对真实的意外脱落做限次恢复。系统临时隐藏窗口时不做任何处理。
+  private void repairBall() {
+    if (bubble == null
+        || stopping
+        || bubble.isAttachedToWindow()
+        || answerHiddenForSettings
+        || picker != null
+        || bubble.getVisibility() != View.VISIBLE) return;
+    boolean permitted =
+        host != null && (host.isAccessibility() || android.provider.Settings.canDrawOverlays(this));
+    if (!store.boolSetting("overlay_repair", true)
+        || !recovery.canRepair(
+            running,
+            permitted,
+            bubble.isAttachedToWindow(),
+            answerHiddenForSettings || picker != null,
+            android.os.SystemClock.elapsedRealtime())) {
+      if (host != null && host.isAccessibility()) {
+        // 无障碍宿主下短暂脱落由看门狗下一轮继续尝试，不直接停止搜题服务。
+        lastWindowEvent = "悬浮球意外脱落，稍后重试";
+      } else stopForWindow();
+      return;
+    }
+    cancelSearch();
+    dismissAnswers();
+    removeView(bubble);
+    bubble = null;
+    lastWindowEvent = "正在重新挂载悬浮球";
+    showBubble();
+  }
+
+  private void stopForWindow() {
+    if (stopping) return;
+    stopping = true;
+    if (store != null) store.setFlag("overlay_active", false);
+    android.widget.Toast.makeText(this, "无法显示悬浮球，请检查悬浮窗权限并重新启动搜题", android.widget.Toast.LENGTH_LONG)
+        .show();
+    stopSelf();
+  }
+
+  private void trackKeyboard(View view, WindowManager.LayoutParams params, WindowState position) {
+    view.setOnApplyWindowInsetsListener(
+        (v, insets) -> {
+          v.post(() -> fitKeyboard(v, params, position));
+          return v.onApplyWindowInsets(insets);
+        });
+    view.getViewTreeObserver().addOnGlobalLayoutListener(() -> fitKeyboard(view, params, position));
+    view.requestApplyInsets();
+  }
+
+  private void fitKeyboard(View view, WindowManager.LayoutParams p, WindowState position) {
+    if (stopping
+        || (view != bubble && view != answerView)
+        || !view.isAttachedToWindow()
+        || view.getHeight() <= 0
+        || view.getWindowVisibility() != View.VISIBLE) return;
+    android.view.WindowInsets insets = view.getRootWindowInsets();
+    if (insets == null) return;
+    int bottom;
+    boolean visible;
+    if (Build.VERSION.SDK_INT >= 30) {
+      int ime = android.view.WindowInsets.Type.ime();
+      // 小窗自身的 Insets 可能只有与键盘重叠的部分，要优先取整个显示区域的边界。
+      int height = getResources().getDisplayMetrics().heightPixels;
+      int fullInset = 0;
+      boolean fullVisible = false;
+      android.graphics.Rect bounds = new android.graphics.Rect();
+      int[] imeOut = new int[2];
+      if (host != null && host.imeArea(bounds, imeOut)) {
+        height = bounds.height();
+        fullInset = imeOut[0];
+        fullVisible = imeOut[1] != 0;
+      }
+      int inset = Math.max(fullInset, insets.getInsets(ime).bottom);
+      visible = (fullVisible || insets.isVisible(ime)) && inset > 0;
+      bottom = height - inset;
+    } else {
+      android.graphics.Rect frame = new android.graphics.Rect();
+      view.getWindowVisibleDisplayFrame(frame);
+      bottom = frame.bottom;
+      visible = bottom > 0 && getResources().getDisplayMetrics().heightPixels - bottom > dp(100);
+    }
+    if (dragging && view == bubble) return;
+    visible = visible && store.boolSetting("overlay_ime", true);
+    int y = position.fit(p.y, view.getHeight(), bottom, dp(8), visible);
+    if (y == p.y) return;
+    p.y = y;
+    updateLayout(view, p);
+  }
+
+  private boolean updateLayout(View view, WindowManager.LayoutParams p) {
+    if (view == null || !view.isAttachedToWindow()) return false;
+    try {
+      windowManager.updateViewLayout(view, p);
+      return true;
+    } catch (RuntimeException e) {
+      lastWindowEvent = "窗口位置更新失败";
+      return false;
+    }
+  }
 
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService workers = Executors.newFixedThreadPool(2);
   private final AtomicInteger searchSequence = new AtomicInteger();
   private WindowManager windowManager;
   private FrameLayout bubble;
+  private TextView dot;
   private TextView indicator;
   private ProgressBar spinner;
   private String lastError;
@@ -92,24 +475,33 @@ public final class OverlayService extends Service {
   public void onCreate() {
     super.onCreate();
     running = true;
+    live = new java.lang.ref.WeakReference<>(this);
     store = new AppStore(this);
+    store.setFlag("overlay_active", true);
+    store.set("host_notice", "");
     createNotificationChannel();
     screenshotMode = "shot".equals(AppStore.captureMode(this));
     if (Build.VERSION.SDK_INT >= 34)
       startForeground(
           NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
     else startForeground(NOTIFICATION_ID, buildNotification());
+    // 学习通搜题通过无障碍截图 + 本地 OCR，不占用 MediaProjection；截图搜题保持原流程。
     if (screenshotMode) {
       capture =
           new ScreenCapture(
               this,
               () -> {
+                // 屏幕共享被结束时不停止搜题服务，避免悬浮球跟着消失。
                 cancelSearch();
-                stopSelf();
+                warn("屏幕共享已结束，请回到学不通重新启动搜题");
               });
-      ocr = new LocalOcr(this);
     }
+    ocr = new LocalOcr(this);
+    host = chooseHost();
+    windowManager = host.windowManager();
+    lastHostEvent = "使用" + host.label() + " · " + host.typeName();
     showBubble();
+    updateWatch();
   }
 
   @Override
@@ -126,6 +518,7 @@ public final class OverlayService extends Service {
     if (intent != null && ACTION_REFORMAT_ANSWER.equals(intent.getAction())) {
       answerHiddenForSettings = false;
       if (bubble != null) bubble.setVisibility(View.VISIBLE);
+      if (bubble != null && !bubble.isAttachedToWindow()) main.postDelayed(repair, 700);
       if (visibleAnswers != null) showAnswers(visibleQuestion, visibleAnswers);
     }
     if (screenshotMode && intent != null && intent.hasExtra("screenGrant")) {
@@ -158,7 +551,13 @@ public final class OverlayService extends Service {
 
   @Override
   public void onDestroy() {
+    stopping = true;
+    main.removeCallbacks(repair);
+    main.removeCallbacks(reflow);
+    main.removeCallbacks(watch);
+    live.clear();
     running = false;
+    if (store != null) store.setFlag("overlay_active", false);
     cancelSearch();
     searchSequence.incrementAndGet();
     main.removeCallbacks(restoreBall);
@@ -169,6 +568,7 @@ public final class OverlayService extends Service {
     removeView(answerView);
     removeView(bubble);
     bubble = null;
+    host = null;
     super.onDestroy();
   }
 
@@ -178,45 +578,112 @@ public final class OverlayService extends Service {
   }
 
   private void showBubble() {
-    windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+    if (stopping) return;
+    if (host == null || windowManager == null) {
+      host = chooseHost();
+      windowManager = host.windowManager();
+    }
+    if (!host.isAccessibility() && !android.provider.Settings.canDrawOverlays(this)) {
+      stopForWindow();
+      return;
+    }
+    Context ui = ui();
     int touchSize = dp(store.intSetting("floatSize", 28));
     int dotSize = Math.max(dp(8), Math.round(touchSize * .36f));
-    int alpha = Math.round(store.intSetting("floatAlpha", 100) * 2.55f);
-    int configuredColor =
-        parseColor(store.stringSetting("floatColor", "#D4AF37"), Color.rgb(212, 175, 55));
-
-    bubble = new FrameLayout(this);
-    TextView dot = new TextView(this);
-    dot.setBackground(
-        circle(
-            Color.argb(
-                alpha,
-                Color.red(configuredColor),
-                Color.green(configuredColor),
-                Color.blue(configuredColor))));
+    dragging = false;
+    temporarilyHidden = false;
+    bubble = new BubbleFrame(ui);
+    dot = new TextView(ui);
+    paintDot();
     FrameLayout.LayoutParams dotParams =
         new FrameLayout.LayoutParams(dotSize, dotSize, Gravity.CENTER);
     bubble.addView(dot, dotParams);
-    indicator = new TextView(this);
+    indicator = new TextView(ui);
     indicator.setText("!");
     indicator.setTextColor(Color.WHITE);
     indicator.setGravity(Gravity.CENTER);
     indicator.setTextSize(16);
     indicator.setBackground(circle(0xffb44e26));
     bubble.addView(indicator, new FrameLayout.LayoutParams(touchSize, touchSize, Gravity.CENTER));
-    spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+    spinner = new ProgressBar(ui, null, android.R.attr.progressBarStyleSmall);
     bubble.addView(spinner, new FrameLayout.LayoutParams(touchSize, touchSize, Gravity.CENTER));
     updateBall();
 
     bubbleParams = overlayParams(touchSize, touchSize);
     bubbleParams.gravity = Gravity.TOP | Gravity.START;
-    bubbleParams.x = store.intSetting("floatPosX", dp(16));
-    bubbleParams.y =
-        store.intSetting(
-            "floatPosY", getResources().getDisplayMetrics().heightPixels - touchSize - dp(120));
-    clampPosition(bubble, bubbleParams);
-    windowManager.addView(bubble, bubbleParams);
+    restoreBallCoordinates();
+    ballPosition = new WindowState();
+    ballListener =
+        new View.OnAttachStateChangeListener() {
+          @Override
+          public void onViewAttachedToWindow(View view) {
+            main.removeCallbacks(repair);
+            if ("正在重新挂载悬浮球".equals(lastWindowEvent)) lastWindowEvent = "已恢复意外脱落的悬浮球";
+            queueCheck();
+          }
+
+          @Override
+          public void onViewDetachedFromWindow(View view) {
+            if (view != bubble || stopping) return;
+            dragging = false;
+            lastWindowEvent = "悬浮球意外脱落";
+            main.removeCallbacks(repair);
+            main.postDelayed(repair, 700);
+          }
+        };
+    bubble.addOnAttachStateChangeListener(ballListener);
+    try {
+      windowManager.addView(bubble, bubbleParams);
+    } catch (RuntimeException problem) {
+      if (host.isAccessibility()) {
+        // 无障碍窗口挂载失败时退回应用悬浮窗，避免整条搜题服务停掉。
+        accessibilityHostDenied = true;
+        lastHostEvent = "无障碍悬浮窗挂载失败，已回退应用悬浮窗";
+        lastWindowEvent = "无障碍窗口添加失败";
+        host = null;
+        windowManager = null;
+        showBubble();
+        return;
+      }
+      stopForWindow();
+      return;
+    }
+    trackKeyboard(bubble, bubbleParams, ballPosition);
+    if (answerHiddenForSettings) bubble.setVisibility(View.GONE);
     bubble.setOnTouchListener(new BubbleTouchListener());
+    updateWatch();
+  }
+
+  private void restoreBallCoordinates() {
+    bubbleParams.x = store.intSetting("floatPosX", dp(16));
+    bubbleParams.y = store.intSetting("floatPosY",
+        getResources().getDisplayMetrics().heightPixels - bubbleParams.height - dp(120));
+    clampPosition(bubble, bubbleParams);
+  }
+
+  private void paintDot() {
+    int alpha = Math.round(store.intSetting("floatAlpha", 100) * 2.55f);
+    int color = parseColor(store.stringSetting("floatColor", "#D4AF37"), Color.rgb(212, 175, 55));
+    GradientDrawable fill =
+        circle(Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color)));
+    // 在相近底色上保持轮廓，保持用户原有的透明度选择。
+    if (store.boolSetting("overlay_repair", true)) {
+      int edge = Color.luminance(color) > .35f ? 0x242330 : 0xffffff;
+      fill.setStroke(Math.max(1, dp(1)), (alpha * 3 / 4 << 24) | edge);
+    }
+    dot.setBackground(fill);
+  }
+
+  public static void refreshOptions() {
+    OverlayService s = live.get();
+    if (s == null || s.stopping) return;
+    s.accessibilityHostDenied = false;
+    s.syncHost();
+    if (s.bubble == null || s.dot == null) return;
+    s.paintDot();
+    s.bubble.requestApplyInsets();
+    if (s.answerView != null) s.answerView.requestApplyInsets();
+    s.queueCheck();
   }
 
   private final class BubbleTouchListener implements View.OnTouchListener {
@@ -231,6 +698,7 @@ public final class OverlayService extends Service {
     public boolean onTouch(View view, MotionEvent event) {
       switch (event.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
+          dragging = true;
           startX = bubbleParams.x;
           startY = bubbleParams.y;
           downX = event.getRawX();
@@ -246,12 +714,16 @@ public final class OverlayService extends Service {
             bubbleParams.x = startX + dx;
             bubbleParams.y = startY + dy;
             clampPosition(bubble, bubbleParams);
-            windowManager.updateViewLayout(bubble, bubbleParams);
+            bubbleParams.y = ballPosition.drag(bubbleParams.y, bubble.getHeight(), dp(8));
+            updateLayout(bubble, bubbleParams);
           }
           return true;
         case MotionEvent.ACTION_UP:
         case MotionEvent.ACTION_CANCEL:
-          if (moved) store.saveBubblePosition(bubbleParams.x, bubbleParams.y);
+          dragging = false;
+          queueCheck();
+          if (moved)
+            store.saveBubblePosition(bubbleParams.x, ballPosition.preferred(bubbleParams.y));
           if (event.getActionMasked() == MotionEvent.ACTION_UP
               && !moved
               && System.currentTimeMillis() - downAt < 500) onBubbleClick();
@@ -309,7 +781,7 @@ public final class OverlayService extends Service {
     detail.setPadding(dp(12), dp(10), dp(12), dp(10));
     detail.setBackground(roundRect(0xef263238, 8));
     detail.setText(reason);
-    ScrollView content = new ScrollView(this);
+    ScrollView content = new ScrollView(ui());
     content.addView(detail);
     int width = Math.min(dp(290), getResources().getDisplayMetrics().widthPixels - dp(16));
     int maxHeight = getResources().getDisplayMetrics().heightPixels / 2;
@@ -327,8 +799,13 @@ public final class OverlayService extends Service {
             ? bubbleParams.y - height - dp(6)
             : Math.min(
                 bubbleParams.y + dp(44), getResources().getDisplayMetrics().heightPixels - height);
-    windowManager.addView(content, p);
+    if (!addWindow(content, p)) {
+      stopForWindow();
+      return;
+    }
     answerView = content;
+    answerPosition = new WindowState();
+    trackKeyboard(content, p, answerPosition);
     detail.setOnClickListener(v -> removeView(content));
   }
 
@@ -347,7 +824,32 @@ public final class OverlayService extends Service {
   @Override
   public void onConfigurationChanged(android.content.res.Configuration config) {
     super.onConfigurationChanged(config);
-    if (bubble != null) reloadAppearance();
+    if (stopping || bubble == null) return;
+    // 横竖屏、多窗口和键盘配置变动时保留现有窗口，避免先移除再添加造成闪退或丢窗。
+    if (picker != null) cancelSearch();
+    dragging = false;
+    ballPosition.resetInsets();
+    answerPosition.resetInsets();
+    if (bubble.isAttachedToWindow() && bubble.getWindowVisibility() == View.VISIBLE) {
+      restoreBallCoordinates();
+      updateLayout(bubble, bubbleParams);
+      bubble.requestApplyInsets();
+      adjustVisible(answerView, answerParams, answerPosition);
+    }
+    // 回调触发时资源配置可能还停留在旧方向，下一帧按新的窗口边界再校正一次。
+    bubble.post(this::reapplyAfterConfig);
+    queueCheck();
+  }
+
+  private void reapplyAfterConfig() {
+    if (stopping
+        || bubble == null
+        || !bubble.isAttachedToWindow()
+        || bubble.getWindowVisibility() != View.VISIBLE) return;
+    restoreBallCoordinates();
+    updateLayout(bubble, bubbleParams);
+    bubble.requestApplyInsets();
+    checkVisibleBounds();
   }
 
   private void startSearch() {
@@ -357,7 +859,10 @@ public final class OverlayService extends Service {
     QueryEngine task = new QueryEngine(this, store, formattedPrompt());
     engine = task;
     if (!screenshotMode) {
-      workers.execute(() -> runSearch(id, task, null));
+      // 学习通搜题：Android 11+ 用无障碍截图 + 本地 OCR 整屏识字；旧系统回退无障碍文字。
+      if (Build.VERSION.SDK_INT >= 30)
+        workers.execute(() -> runSearch(id, task, new RectF(0, 0, 1, 1)));
+      else workers.execute(() -> runSearch(id, task, null));
       return;
     }
     if (!store.boolSetting("select_area", true)) {
@@ -367,7 +872,7 @@ public final class OverlayService extends Service {
     bubble.setVisibility(View.INVISIBLE);
     picker =
         new AreaPicker(
-            this,
+            ui(),
             area -> {
               removeView(picker);
               picker = null;
@@ -385,7 +890,10 @@ public final class OverlayService extends Service {
             });
     WindowManager.LayoutParams layout = overlayParams(-1, -1);
     layout.gravity = Gravity.TOP | Gravity.START;
-    windowManager.addView(picker, layout);
+    if (!addWindow(picker, layout)) {
+      cancelSearch();
+      warn("无法打开框选窗口，请检查悬浮窗权限");
+    }
   }
 
   private void runSearch(int id, QueryEngine task, RectF area) {
@@ -408,7 +916,7 @@ public final class OverlayService extends Service {
       if (id == searchSequence.get())
         store.set(
             "diagnostics",
-            (area == null ? "文字" : "截图")
+            (screenshotMode ? "截图" : "整屏识字")
                 + " · "
                 + (android.os.SystemClock.elapsedRealtime() - start)
                 + " ms");
@@ -416,6 +924,7 @@ public final class OverlayService extends Service {
   }
 
   private Bitmap take(RectF area) throws InterruptedException {
+    if (!screenshotMode) return QuestionAccessibilityService.screenshot();
     return capture.capture(area);
   }
 
@@ -450,6 +959,26 @@ public final class OverlayService extends Service {
   private void imageSearch(int id, QueryEngine task, RectF area) throws Exception {
     Bitmap frame = take(area);
     try {
+      if (!screenshotMode) {
+        // 学习通搜题：整屏文字识别 → 模型整理成当前题目 → 模型作答。
+        String local = QuestionRecognition.local(ocr.read(frame));
+        if (id != searchSequence.get()) return;
+        if (local.isEmpty())
+          throw new IllegalStateException("未识别到屏幕文字，请确认题目完整显示在屏幕上后重试");
+        QuestionMatcher.Match match = task.lookup(local);
+        if (match != null) {
+          publishBankAnswer(id, local, match);
+          return;
+        }
+        if (!task.online())
+          throw new IllegalStateException("本地题库未命中，请在模型设置中启用文字模型后重试");
+        String question = task.prepare(local);
+        if (question.isEmpty()) throw new IllegalStateException("没有识别到题目");
+        JSONObject answers = task.answer(question);
+        publish(id, question, answers);
+        return;
+      }
+      // 截图搜题：保持原流程（本地识字查库 / 视觉模型）。
       String local = "";
       if (BankStore.enabled(this) || task.vision() == null) {
         try {
@@ -607,7 +1136,7 @@ public final class OverlayService extends Service {
   }
 
   private LinearLayout answerToolbar(boolean enableCopy, String copyText) {
-    LinearLayout header = new LinearLayout(this);
+    LinearLayout header = new LinearLayout(ui());
     header.setGravity(Gravity.CENTER_VERTICAL);
     TextView title = baseAnswerText(12);
     title.setTextSize(13);
@@ -691,7 +1220,7 @@ public final class OverlayService extends Service {
             screen - dp(16),
             Math.max(dp(options.toolbar ? 210 : 44), screen * p.getInt("width", 80) / 100));
     boolean columns = options.columns && lines.size() > 1 && limit >= dp(500);
-    LinearLayout panel = new LinearLayout(this);
+    LinearLayout panel = new LinearLayout(ui());
     panel.setOrientation(LinearLayout.VERTICAL);
     panel.setBackground(roundRect(AnswerSettingsActivity.backgroundColor(p), 8));
     LinearLayout header = null;
@@ -701,10 +1230,10 @@ public final class OverlayService extends Service {
       panel.addView(header, new LinearLayout.LayoutParams(-1, dp(40)));
     }
 
-    ScrollView scroll = new ScrollView(this);
+    ScrollView scroll = new ScrollView(ui());
     scroll.setVerticalScrollBarEnabled(options.toolbar);
     scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-    LinearLayout items = new LinearLayout(this);
+    LinearLayout items = new LinearLayout(ui());
     items.setOrientation(columns ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
     boolean shortText =
         !options.toolbar
@@ -746,8 +1275,13 @@ public final class OverlayService extends Service {
     params.gravity = Gravity.TOP | Gravity.START;
     params.x = store.intSetting("answerSmallPosX", Math.max(0, (screen - width) / 2));
     params.y = store.intSetting("answerSmallPosY", Math.max(0, screenHeight / 2));
-    windowManager.addView(panel, params);
+    if (!addWindow(panel, params)) {
+      warn("答案窗口无法打开，请检查悬浮窗权限");
+      return;
+    }
     answerView = panel;
+    answerPosition = new WindowState();
+    trackKeyboard(panel, params, answerPosition);
     answerParams = params;
     answerMode = "small";
     if (header == null) {
@@ -808,15 +1342,13 @@ public final class OverlayService extends Service {
             params.x = startX + dx;
             params.y = startY + dy;
             clampPosition(windowView, params);
-            try {
-              windowManager.updateViewLayout(windowView, params);
-            } catch (Exception ignored) {
-            }
+            params.y = answerPosition.drag(params.y, windowView.getHeight(), dp(8));
+            updateLayout(windowView, params);
           }
           return true;
         case MotionEvent.ACTION_UP:
         case MotionEvent.ACTION_CANCEL:
-          if (moved) store.saveAnswerPosition(mode, params.x, params.y);
+          if (moved) store.saveAnswerPosition(mode, params.x, answerPosition.preferred(params.y));
           else if (event.getActionMasked() == MotionEvent.ACTION_UP && view.isClickable())
             view.performClick();
           return true;
@@ -835,7 +1367,7 @@ public final class OverlayService extends Service {
             windowManager.updateViewLayout(view, params);
           } catch (Exception ignored) {
           }
-          store.saveAnswerPosition(mode, params.x, params.y);
+          store.saveAnswerPosition(mode, params.x, answerPosition.preferred(params.y));
         });
   }
 
@@ -845,20 +1377,32 @@ public final class OverlayService extends Service {
     int edge = dp(8);
     int screenWidth = getResources().getDisplayMetrics().widthPixels;
     int screenHeight = getResources().getDisplayMetrics().heightPixels;
-    int maxX = Math.max(edge, screenWidth - Math.max(1, width) - edge);
-    int maxY = Math.max(edge, screenHeight - Math.max(1, height) - edge);
-    params.x = Math.max(edge, Math.min(maxX, params.x));
-    params.y = Math.max(edge, Math.min(maxY, params.y));
+    int top = edge, left = edge, right = edge, bottom = edge;
+    if (Build.VERSION.SDK_INT >= 30 && view == bubble && host != null) {
+      android.graphics.Rect bounds = new android.graphics.Rect();
+      int[] safe = new int[4];
+      if (host.safeArea(bounds, safe)) {
+        screenWidth = Math.min(screenWidth, bounds.width());
+        screenHeight = Math.min(screenHeight, bounds.height());
+        top += safe[0];
+        left += safe[1];
+        right += safe[2];
+        bottom += safe[3];
+      }
+    }
+    params.x = WindowState.within(params.x, screenWidth, width, left, right);
+    params.y = WindowState.within(params.y, screenHeight, height, top, bottom);
   }
 
   private void persistCurrentAnswerPosition() {
     if (answerParams != null && answerMode != null) {
-      store.saveAnswerPosition(answerMode, answerParams.x, answerParams.y);
+      store.saveAnswerPosition(
+          answerMode, answerParams.x, answerPosition.preferred(answerParams.y));
     }
   }
 
   private TextView baseAnswerText(int size) {
-    TextView text = new TextView(this);
+    TextView text = new TextView(ui());
     android.content.SharedPreferences p = answerPrefs();
     text.setTextSize(p.getInt("font", size));
     text.setLineSpacing(0, p.getInt("spacing", 115) / 100f);
@@ -891,9 +1435,11 @@ public final class OverlayService extends Service {
 
   private WindowManager.LayoutParams overlayParams(int width, int height) {
     int type =
-        Build.VERSION.SDK_INT >= 26
-            ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            : WindowManager.LayoutParams.TYPE_PHONE;
+        host != null
+            ? host.windowType()
+            : Build.VERSION.SDK_INT >= 26
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
     return new WindowManager.LayoutParams(
         width,
         height,
@@ -919,6 +1465,11 @@ public final class OverlayService extends Service {
 
   private void removeView(View view) {
     if (view == null || windowManager == null) return;
+    if (view == bubble && ballListener != null) {
+      main.removeCallbacks(repair);
+      view.removeOnAttachStateChangeListener(ballListener);
+      ballListener = null;
+    }
     try {
       windowManager.removeView(view);
     } catch (Exception ignored) {

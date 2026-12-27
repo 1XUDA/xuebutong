@@ -8,8 +8,8 @@ android {
         applicationId "com.xuebutong.app"
         minSdk 24
         targetSdk 34
-        versionCode 77
-        versionName "7.0"
+        versionCode 80
+        versionName "7.1.2"
     }
 
     buildFeatures { buildConfig true }

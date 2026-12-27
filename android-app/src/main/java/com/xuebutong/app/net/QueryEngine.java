@@ -91,6 +91,19 @@ public final class QueryEngine {
     return !models.isEmpty();
   }
 
+  // 只展示本次请求实际可能访问的模型和域名，不显示路径、参数及密钥。
+  public String recipients() {
+    StringBuilder names = new StringBuilder();
+    for (int i = 0; i < limit(); i++) {
+      JSONObject model = models.get(i);
+      String host = android.net.Uri.parse(model.optString("apiUrl")).getHost();
+      if (host == null || host.isEmpty()) throw new IllegalStateException("请检查模型接口地址");
+      if (i > 0) names.append('\n');
+      names.append(model.optString("model")).append(" · ").append(host);
+    }
+    return names.toString();
+  }
+
   public String prepare(String page) {
     if (cancelled) throw new IllegalStateException("已取消");
     return online() ? recognize(page) : QuestionRecognition.local(page);
